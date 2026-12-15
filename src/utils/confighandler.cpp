@@ -141,6 +141,7 @@ static QMap<class QString, QSharedPointer<ValueHandler>>
     OPTION("arrowStyle"                  ,BoundedInt         ( 0, 1, 0       )),
     OPTION("insecurePixelate"            ,Bool               ( false         )),
 #if defined(Q_OS_WIN)
+    OPTION("captureCursor"               ,Bool               ( false         )),
     // Not visible on settings dialog
     OPTION("ignorePrntScrForcesSnipping" ,Bool               ( false         )),
 #endif

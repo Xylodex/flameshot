@@ -109,6 +109,9 @@ private:
     void initReverseArrow();
     void initDrawCircleCounterOutline();
     void initInsecurePixelate();
+#if defined(Q_OS_WIN)
+    void initCaptureCursor();
+#endif
 #if !defined(Q_OS_MACOS)
     void initCaptureActiveMonitor();
 #endif
@@ -167,6 +170,9 @@ private:
     QCheckBox* m_reverseArrow;
     QCheckBox* m_drawCircleCounterOutline;
     QCheckBox* m_insecurePixelate;
+#if defined(Q_OS_WIN)
+    QCheckBox* m_captureCursor;
+#endif
 #if !defined(Q_OS_MACOS)
     QCheckBox* m_captureActiveMonitor;
 #endif

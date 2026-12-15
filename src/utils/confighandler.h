@@ -148,6 +148,7 @@ public:
                          showSelectionGeometryHideTime,
                          int)
 #if defined(Q_OS_WIN)
+    CONFIG_GETTER_SETTER(captureCursor, setCaptureCursor, bool)
     CONFIG_GETTER_SETTER(ignorePrntScrForcesSnipping,
                          setIgnorePrntScrForcesSnipping,
                          bool)

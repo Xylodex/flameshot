@@ -15,6 +15,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSpinBox>
 #include <QStandardPaths>
@@ -54,6 +55,9 @@ GeneralConf::GeneralConf(QWidget* parent)
     initAntialiasingPinZoom();
     initUndoLimit();
     initInsecurePixelate();
+#if defined(Q_OS_WIN)
+    initCaptureCursor();
+#endif
 #if !defined(Q_OS_MACOS)
     initCaptureActiveMonitor();
 #endif
@@ -129,6 +133,10 @@ void GeneralConf::_updateComponents(bool allowEmptySavePath)
 
     m_showTray->setChecked(!config.disabledTrayIcon());
 
+#if defined(Q_OS_WIN)
+    const QSignalBlocker captureCursorBlocker(m_captureCursor);
+    m_captureCursor->setChecked(config.captureCursor());
+#endif
 #if !defined(Q_OS_MACOS)
     m_captureActiveMonitor->setChecked(config.captureActiveMonitor());
 #endif
@@ -940,6 +948,18 @@ void GeneralConf::setInsecurePixelate(bool checked)
 {
     ConfigHandler().setInsecurePixelate(checked);
 }
+
+#if defined(Q_OS_WIN)
+void GeneralConf::initCaptureCursor()
+{
+    m_captureCursor =
+      new QCheckBox(tr("Include mouse pointer in screenshots"), this);
+    m_scrollAreaLayout->addWidget(m_captureCursor);
+    connect(m_captureCursor, &QCheckBox::toggled, this, [](bool checked) {
+        ConfigHandler().setCaptureCursor(checked);
+    });
+}
+#endif
 
 #if !defined(Q_OS_MACOS)
 void GeneralConf::initCaptureActiveMonitor()

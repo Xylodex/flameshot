@@ -10,6 +10,7 @@
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
@@ -26,6 +27,10 @@
 #include <QDebug>
 #endif
 
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#endif
+
 #if !(defined(Q_OS_MACOS) || defined(Q_OS_WIN))
 #include "request.h"
 #include <QDBusInterface>
@@ -34,6 +39,112 @@
 #include <QDir>
 #include <QUrl>
 #include <QUuid>
+#endif
+
+#if defined(Q_OS_WIN)
+namespace {
+
+struct WindowsCursor
+{
+    HCURSOR handle = nullptr;
+    QRect bounds;
+};
+
+WindowsCursor windowsCursor()
+{
+    if (!ConfigHandler().captureCursor()) {
+        return {};
+    }
+
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    if (!GetCursorInfo(&cursor) || !(cursor.flags & CURSOR_SHOWING) ||
+        (cursor.flags & CURSOR_SUPPRESSED)) {
+        return {};
+    }
+
+    ICONINFO icon{};
+    if (!GetIconInfo(cursor.hCursor, &icon)) {
+        return {};
+    }
+
+    BITMAP bitmap{};
+    const bool monochrome = !icon.hbmColor;
+    const bool hasBitmap = GetObjectW(monochrome ? icon.hbmMask : icon.hbmColor,
+                                      sizeof(bitmap),
+                                      &bitmap) != 0;
+    if (icon.hbmColor) {
+        DeleteObject(icon.hbmColor);
+    }
+    if (icon.hbmMask) {
+        DeleteObject(icon.hbmMask);
+    }
+    if (!hasBitmap) {
+        return {};
+    }
+
+    // A monochrome cursor stores its AND and XOR masks in one bitmap.
+    const int height = monochrome ? bitmap.bmHeight / 2 : bitmap.bmHeight;
+    const QPoint topLeft(cursor.ptScreenPos.x - int(icon.xHotspot),
+                         cursor.ptScreenPos.y - int(icon.yHotspot));
+    return { cursor.hCursor, QRect(topLeft, QSize(bitmap.bmWidth, height)) };
+}
+
+void drawWindowsCursor(QPixmap& screenshot,
+                       const QPoint& screenOrigin,
+                       const WindowsCursor& cursor)
+{
+    // On Windows Qt keeps monitor origins in native desktop coordinates.
+    const QRect cursorRect = cursor.bounds.translated(-screenOrigin);
+    const QRect patch = cursorRect.intersected(screenshot.rect());
+    if (patch.isEmpty()) {
+        return;
+    }
+
+    // Draw onto the screenshot pixels so Win32 can apply both alpha and
+    // monochrome cursor masks, including cursors that invert the background.
+    const HBITMAP bitmap = screenshot.copy(patch)
+                             .toImage()
+                             .convertToFormat(QImage::Format_RGB32)
+                             .toHBITMAP();
+    if (!bitmap) {
+        return;
+    }
+
+    QImage drawn;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    if (dc) {
+        const HGDIOBJ previous = SelectObject(dc, bitmap);
+        if (previous && previous != HGDI_ERROR) {
+            const QPoint offset = cursorRect.topLeft() - patch.topLeft();
+            const BOOL painted = DrawIconEx(dc,
+                                            offset.x(),
+                                            offset.y(),
+                                            cursor.handle,
+                                            cursorRect.width(),
+                                            cursorRect.height(),
+                                            0,
+                                            nullptr,
+                                            DI_NORMAL);
+            SelectObject(dc, previous);
+            if (painted) {
+                GdiFlush();
+                drawn = QImage::fromHBITMAP(bitmap);
+            }
+        }
+        DeleteDC(dc);
+    }
+    DeleteObject(bitmap);
+
+    if (!drawn.isNull()) {
+        drawn.setDevicePixelRatio(screenshot.devicePixelRatio());
+        QPainter painter(&screenshot);
+        painter.drawImage(QPointF(patch.topLeft()) / drawn.devicePixelRatio(),
+                          drawn);
+    }
+}
+
+} // namespace
 #endif
 
 bool ScreenGrabber::m_monitorSelectionActive = false;
@@ -306,7 +417,6 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
 QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
 {
     ok = true;
-    int wid = 0;
     QPixmap screenshot;
 
 #if defined(Q_OS_MACOS)
@@ -324,7 +434,7 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
     }
     const QRect geom = currentScreen->geometry();
     screenshot = currentScreen->grabWindow(
-      wid, geom.x(), geom.y(), geom.width(), geom.height());
+      0, geom.x(), geom.y(), geom.width(), geom.height());
     screenshot.setDevicePixelRatio(currentScreen->devicePixelRatio());
     return screenshot;
 
@@ -334,7 +444,7 @@ QPixmap ScreenGrabber::grabEntireDesktop(bool& ok, int preSelectedMonitor)
         return QPixmap();
     }
 #elif defined(Q_OS_WIN)
-    screenshot = windowsScreenshot(wid);
+    screenshot = windowsScreenshot();
 #endif
 
     // If monitor was pre-selected skip UI and crop directly
@@ -380,7 +490,7 @@ QPixmap ScreenGrabber::grabFullDesktop(bool& ok)
 #elif defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     screenshot = unixScreenshot(ok);
 #elif defined(Q_OS_WIN)
-    screenshot = windowsScreenshot(0);
+    screenshot = windowsScreenshot();
 #endif
 
     return screenshot;
@@ -398,19 +508,21 @@ QRect ScreenGrabber::screenGeometry(QScreen* screen)
 
 QPixmap ScreenGrabber::grabScreen(QScreen* screen, bool& ok)
 {
-    QPixmap p;
-    QRect geometry = screenGeometry(screen);
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    int screenIndex = screens.indexOf(screen);
-
-    p = grabEntireDesktop(ok, screenIndex);
+    const int screenIndex = QGuiApplication::screens().indexOf(screen);
+    return grabEntireDesktop(ok, screenIndex);
+#elif defined(Q_OS_WIN)
+    const WindowsCursor cursor = windowsCursor();
+    QPixmap screenshot = screen->grabWindow(0);
+    drawWindowsCursor(screenshot, screen->geometry().topLeft(), cursor);
+    ok = !screenshot.isNull();
+    return screenshot;
 #else
+    const QRect geometry = screenGeometry(screen);
     ok = true;
     return screen->grabWindow(
       0, geometry.x(), geometry.y(), geometry.width(), geometry.height());
 #endif
-    return p;
 }
 
 QRect ScreenGrabber::desktopGeometry()
@@ -781,10 +893,11 @@ QPixmap ScreenGrabber::cropToMonitor(const QPixmap& fullScreenshot,
     return cropped;
 }
 
-QPixmap ScreenGrabber::windowsScreenshot(int wid)
+#if defined(Q_OS_WIN)
+QPixmap ScreenGrabber::windowsScreenshot()
 {
+    const WindowsCursor cursor = windowsCursor();
     const QList<QScreen*> screens = QGuiApplication::screens();
-    QRect geometry = desktopGeometry();
 
     int canvasWidth = 0;
     int canvasHeight = 0;
@@ -798,18 +911,12 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
     };
     QMap<QScreen*, ScreenInfo> screenInfos;
 
-    int minLogicalX = geometry.x();
-    int minLogicalY = geometry.y();
-
     for (QScreen* screen : screens) {
         QRect screenGeom = screen->geometry();
-        qreal screenDpr = screen->devicePixelRatio();
 
-        QPixmap screenPixmap = screen->grabWindow(wid);
+        QPixmap screenPixmap = screen->grabWindow(0);
         screenPixmap.setDevicePixelRatio(1.0);
-
-        int logicalX = screenGeom.x() - minLogicalX;
-        int logicalY = screenGeom.y() - minLogicalY;
+        drawWindowsCursor(screenPixmap, screenGeom.topLeft(), cursor);
 
         int physicalWidth = screenPixmap.width();
         int physicalHeight = screenPixmap.height();
@@ -857,6 +964,7 @@ QPixmap ScreenGrabber::windowsScreenshot(int wid)
 
     return desktop;
 }
+#endif
 
 QPixmap ScreenGrabber::x11LegacyScreenshot()
 {
